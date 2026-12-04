@@ -19,6 +19,7 @@ const S = {
   claimed: {},
   groups: {},
   taken: {},
+  overall: null,
   done: new Set(),
   skipped: new Set(),
   stats: new Map(),
@@ -151,6 +152,17 @@ async function refresh() {
   S.groups = Object.fromEntries(S.pkg.categories.map((c) => [c.key, out.groups[c.key] || []]));
   S.claimed = Object.fromEntries(S.pkg.categories.map((c) => [c.key, S.groups[c.key].flat()]));
   S.taken = out.taken;
+  S.overall = out.overall;
+}
+
+// Back to the home page, with everyone's progress fetched again in the background.
+function goHome() {
+  S.view = "home";
+  S.take = null;
+  render();
+  refresh()
+    .then(() => S.view === "home" && render())
+    .catch((err) => console.warn("progress not refreshed", err));
 }
 
 async function draw(cat, n) {
@@ -172,7 +184,7 @@ async function pump() {
       if (!items.length) break;
       const it = items[0];
       try {
-        await post({ a: "put", file: it.file, audio: await blobBase64(it.blob), meta: it.meta });
+        await post({ a: "put", file: it.file, card_done: it.card_done, audio: await blobBase64(it.blob), meta: it.meta });
         await store.del("queue", it.key);
         S.failures = 0;
       } catch (err) {
@@ -352,10 +364,10 @@ async function accept(seg, vouched = false) {
     device: S.mic.device(),
     recorded_at: new Date().toISOString(),
   };
-  await store.put("queue", { key: storeKey(seg.file), file: seg.file, blob: tk.blob, meta });
+  S.done.add(seg.file);
+  await store.put("queue", { key: storeKey(seg.file), file: seg.file, card_done: cardDone(seg.card), blob: tk.blob, meta });
   await store.put("stats", { key: storeKey(seg.file), stats: tk.stats });
   S.stats.set(seg.file, tk.stats);
-  S.done.add(seg.file);
   URL.revokeObjectURL(tk.url);
   pump();
   goNext();
@@ -388,7 +400,7 @@ function header() {
   return el(
     "header",
     {},
-    busy ? el("span") : el("button", { class: "link", onclick: () => ((S.view = "home"), (S.take = null), render()) }, t("home")),
+    busy ? el("span") : el("button", { class: "link", onclick: goHome }, t("home")),
     el("span", { id: "upload", class: "pill" }),
   );
 }
@@ -443,9 +455,18 @@ function renderHome() {
   const ip = introParams();
   const required = p.categories.reduce((n, c) => n + Math.min(p.quota, doneGroups(c.key)), 0);
   const all = p.categories.reduce((n, c) => n + doneGroups(c.key), 0);
+  const poolGroups = Math.floor(Object.values(p.units).flat(2).length / p.draw);
+  const ov = S.overall || { people: 0, groups: 0 };
   mount(
     header(),
     el("h1", {}, t("hello", { name: S.profile.name })),
+    el(
+      "section",
+      { class: "session overall" },
+      el("h2", {}, t("overall_title")),
+      el("p", {}, t("overall", { people: ov.people, groups: ov.groups, total: poolGroups })),
+      el("div", { class: "bar" }, el("div", { style: `width:${Math.min(100, (100 * ov.groups) / Math.max(1, poolGroups))}%` })),
+    ),
     el("p", { class: required >= ip.total ? "verdict ok" : "do" }, required >= ip.total ? t("quota_done", { n: p.draw }) : t("quota_summary", { total: ip.total, done: required, all })),
     el("p", {}, t("intro", ip)),
     el("ul", { class: "tips" }, S.L.tips.map((x) => el("li", {}, x))),
@@ -593,7 +614,7 @@ function renderSeg() {
 
 function renderEnd() {
   const pending = S.seq.filter((s) => !isDone(s));
-  const home = el("button", { class: "secondary", onclick: () => ((S.view = "home"), render()) }, t("home"));
+  const home = el("button", { class: "secondary", onclick: goHome }, t("home"));
   if (S.view === "exhausted") return mount(header(), el("h2", {}, t("exhausted")), home);
   mount(
     header(),
@@ -634,12 +655,15 @@ async function enter() {
   mount(el("p", { class: "muted" }, t("opening")));
   try {
     await refresh();
+    let drew = false;
     for (const c of S.pkg.categories) {
       for (let k = S.groups[c.key].length; k < S.pkg.quota; k++) {
         mount(el("p", { class: "muted" }, t("drawing_quota")));
         await draw(c.key, S.pkg.draw);
+        drew = true;
       }
     }
+    if (drew) await refresh();
   } catch (err) {
     return mount(el("p", { class: "note bad" }, t("error", { msg: err.message })));
   }
