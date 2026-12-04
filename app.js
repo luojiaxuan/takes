@@ -3,7 +3,7 @@ import { runChecks } from "./lib/checks.js";
 import { STRINGS } from "./lib/i18n.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-03.2";
+const VERSION = "2026-12-03.3";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 // After this many failed takes where only the wording check failed, the recorder may vouch for
@@ -584,6 +584,44 @@ function controls(seg) {
   ];
 }
 
+// A prompt the recorder can paste into any chat assistant for the reasoning, a spoken example and
+// recording tips on a think-out-loud card.
+function aiPrompt(seg) {
+  const task = [
+    seg.scenario,
+    seg.facts && seg.facts.length ? `${t("ai_facts")}\n${seg.facts.map((f) => `- ${f}`).join("\n")}` : null,
+    seg.note,
+    seg.closing ? t("ai_closing", { c: seg.closing }) : null,
+  ];
+  return S.pkg.ai_prompt.replace("{task}", task.filter(Boolean).join("\n\n"));
+}
+
+function aiHelp(seg) {
+  const text = aiPrompt(seg);
+  const out = el("div");
+  return el(
+    "div",
+    { class: "ai" },
+    el("p", { class: "muted" }, t("ai_hint")),
+    el(
+      "button",
+      {
+        class: "secondary",
+        onclick: async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+            out.replaceChildren(el("p", { class: "muted" }, t("copied")));
+          } catch (err) {
+            out.replaceChildren(el("p", { class: "muted" }, t("copy_failed")), el("pre", { class: "lines" }, text));
+          }
+        },
+      },
+      t("ai_copy"),
+    ),
+    out,
+  );
+}
+
 function renderSeg() {
   const seg = S.seq[S.cur];
   const done = S.seq.filter(isDone).length;
@@ -603,6 +641,7 @@ function renderSeg() {
     el("p", { class: "do" }, seg.do),
     seg.say ? el("div", { class: "say" }, el("p", { class: "label" }, t("say")), el("p", { class: "line" }, seg.say)) : null,
     seg.example ? el("div", { class: "example" }, el("p", { class: "label" }, t("example")), el("p", {}, seg.example)) : null,
+    seg.ai && !S.take ? aiHelp(seg) : null,
     el("div", { class: "controls" }, controls(seg)),
     prev && (!S.take || ["result", "error"].includes(S.take.state))
       ? el("button", { class: "link", onclick: () => goto(S.cur - 1) }, `← ${t("back")}`)
