@@ -56,8 +56,13 @@ async function speechProbs(x) {
   return probs;
 }
 
+// A loop on one word ("no, no, no, ...") would run to the model's 448-token limit; real speech
+// stays well under 12 tokens a second, Chinese included.
+const TOKENS_PER_S = 12;
+
 async function transcribe(x) {
-  const options = { chunk_length_s: 30, stride_length_s: 5 };
+  const seconds = Math.min(x.length / 16000, 30);
+  const options = { chunk_length_s: 30, stride_length_s: 5, max_new_tokens: Math.ceil(seconds * TOKENS_PER_S) + 8 };
   if (language) Object.assign(options, { language, task: "transcribe" });
   const text = ((await asr(x, options)).text || "").trim();
   return toSimplified ? toSimplified(text) : text;

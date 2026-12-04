@@ -8,6 +8,10 @@ const PRE_PLAY_S = 1.0;
 const POST_PLAY_S = 1.5;
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
+// After this many failed takes where only the wording check failed, the recorder may vouch for
+// the take; the recognizer sometimes mishears a line said correctly, and these takes are reviewed.
+const VOUCH_AFTER = 2;
+const WORDING = new Set(["line_fail", "after_fail", "closing_fail"]);
 
 const S = {
   pkg: null,
@@ -17,6 +21,7 @@ const S = {
   avail: new Set(),
   stats: new Map(),
   attempts: new Map(),
+  wordingFails: new Map(),
   clips: new Map(),
   mic: null,
   micWarn: "",
@@ -75,7 +80,7 @@ async function post(body) {
   const p = S.pkg;
   const res = await fetch(p.endpoint, {
     method: "POST",
-    body: JSON.stringify({ recorder: p.recorder, token: p.token, set: p.set, ...body }),
+    body: JSON.stringify({ recorder: p.recorder, set: p.set, ...body }),
   });
   const out = await res.json();
   if (!out.ok) throw new Error(out.error || "server");
@@ -135,7 +140,7 @@ function call(type, payload) {
 
 async function refresh() {
   const p = S.pkg;
-  const out = await post({ a: "list", partner: p.partner && p.partner.id, ctoken: p.ctoken });
+  const out = await post({ a: "list", partner: p.partner && p.partner.id });
   for (const f of out.own) S.done.add(f);
   for (const f of out.mine || []) S.done.add(`c:${f}`);
   S.avail = new Set(out.forme);
@@ -157,7 +162,6 @@ async function pump() {
           kind: it.kind,
           file: it.file,
           target: it.target,
-          ctoken: it.kind === "companion" ? S.pkg.ctoken : undefined,
           audio: await blobBase64(it.blob),
           meta: it.meta,
         });
@@ -301,6 +305,8 @@ async function analyse(seg, raw, rate, autoStopped) {
       { transcribe: (parts) => call("asr", { parts }), statsOf: (f) => S.stats.get(f) },
     );
     const blob = wavBlob(raw, rate);
+    const failed = results.filter((r) => r.ok === false);
+    if (failed.length && failed.every((r) => WORDING.has(r.k))) S.wordingFails.set(key, (S.wordingFails.get(key) || 0) + 1);
     S.take = {
       state: "result",
       blob,
@@ -318,7 +324,7 @@ async function analyse(seg, raw, rate, autoStopped) {
   render();
 }
 
-async function accept(seg) {
+async function accept(seg, vouched = false) {
   const tk = S.take;
   const key = keyOf(seg);
   const p = S.pkg;
@@ -340,6 +346,7 @@ async function accept(seg) {
     texts: tk.texts,
     results: tk.results,
     confirmed: seg.confirm ? true : undefined,
+    vouched: vouched || undefined,
     attempts: S.attempts.get(key),
     device: S.mic.device(),
     recorded_at: new Date().toISOString(),
@@ -461,8 +468,9 @@ function controls(seg) {
   }
   const verdict = el("p", { class: `verdict ${tk.pass ? "ok" : "bad"}` }, tk.pass ? t("pass") : t("fail"));
   const retake = (cls) => el("button", { class: cls, onclick: () => ((S.take = null), render()) }, t("retake"));
+  const canVouch = !tk.pass && (S.wordingFails.get(keyOf(seg)) || 0) >= VOUCH_AFTER && tk.results.filter((r) => r.ok === false).every((r) => WORDING.has(r.k));
   const buttons = !tk.pass
-    ? [retake("primary")]
+    ? [retake("primary"), canVouch ? el("button", { class: "secondary", onclick: () => accept(seg, true) }, t("vouch")) : null]
     : seg.confirm
       ? [el("p", { class: "confirm" }, seg.confirm), el("button", { class: "primary", onclick: () => accept(seg) }, t("yes_next")), retake("secondary")]
       : [el("button", { class: "primary", onclick: () => accept(seg) }, t("next")), retake("secondary")];
@@ -574,5 +582,7 @@ window.addEventListener("beforeunload", (e) => {
     e.returnValue = t("leave_warn");
   }
 });
+
+window.addEventListener("hashchange", () => location.reload());
 
 boot();
