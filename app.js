@@ -3,7 +3,7 @@ import { runChecks } from "./lib/checks.js";
 import { STRINGS } from "./lib/i18n.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-03.3";
+const VERSION = "2026-12-03.4";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 // After this many failed takes where only the wording check failed, the recorder may vouch for
@@ -455,7 +455,6 @@ function renderHome() {
   const ip = introParams();
   const required = p.categories.reduce((n, c) => n + Math.min(p.quota, doneGroups(c.key)), 0);
   const all = p.categories.reduce((n, c) => n + doneGroups(c.key), 0);
-  const poolGroups = Math.floor(Object.values(p.units).flat(2).length / p.draw);
   const ov = S.overall || { people: 0, groups: 0 };
   mount(
     header(),
@@ -464,8 +463,8 @@ function renderHome() {
       "section",
       { class: "session overall" },
       el("h2", {}, t("overall_title")),
-      el("p", {}, t("overall", { people: ov.people, groups: ov.groups, total: poolGroups })),
-      el("div", { class: "bar" }, el("div", { style: `width:${Math.min(100, (100 * ov.groups) / Math.max(1, poolGroups))}%` })),
+      el("p", {}, t("overall", { people: ov.people, groups: ov.groups, total: p.target_groups })),
+      el("div", { class: "bar" }, el("div", { style: `width:${Math.min(100, (100 * ov.groups) / p.target_groups)}%` })),
     ),
     el("p", { class: required >= ip.total ? "verdict ok" : "do" }, required >= ip.total ? t("quota_done", { n: p.draw }) : t("quota_summary", { total: ip.total, done: required, all })),
     el("p", {}, t("intro", ip)),
