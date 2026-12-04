@@ -17,6 +17,7 @@ const S = {
   profile: null,
   rid: "",
   claimed: {},
+  groups: {},
   taken: {},
   done: new Set(),
   skipped: new Set(),
@@ -147,13 +148,15 @@ function call(type, payload) {
 async function refresh() {
   const out = await post({ a: "list" });
   for (const f of out.own) S.done.add(f);
-  S.claimed = Object.fromEntries(S.pkg.categories.map((c) => [c.key, out.claimed[c.key] || []]));
+  S.groups = Object.fromEntries(S.pkg.categories.map((c) => [c.key, out.groups[c.key] || []]));
+  S.claimed = Object.fromEntries(S.pkg.categories.map((c) => [c.key, S.groups[c.key].flat()]));
   S.taken = out.taken;
 }
 
-async function draw(cat) {
-  const out = await post({ a: "claim", category: cat, units: S.pkg.units[cat], n: S.pkg.draw, profile: S.profile });
-  S.claimed[cat] = [...S.claimed[cat], ...out.claimed];
+async function draw(cat, n) {
+  const out = await post({ a: "claim", category: cat, units: S.pkg.units[cat], n, profile: S.profile });
+  if (out.claimed.length) S.groups[cat].push(out.claimed);
+  S.claimed[cat] = S.groups[cat].flat();
   S.taken[cat] = out.taken;
   return out.claimed.length;
 }
@@ -192,6 +195,12 @@ function segmentsOf(cat) {
 }
 
 const isDone = (seg) => S.done.has(seg.file);
+const cardDone = (id) => S.pkg.cards[id].every((s) => S.done.has(s.file));
+const doneGroups = (cat) => S.groups[cat].filter((g) => g.every(cardDone)).length;
+const introParams = () => {
+  const p = S.pkg;
+  return { q: p.quota, n: p.draw, total: p.quota * p.categories.length, m: p.quota * p.categories.reduce((m, c) => m + c.minutes, 0) };
+};
 
 async function openCategory(cat, introSeen = false) {
   S.cat = cat;
@@ -201,7 +210,7 @@ async function openCategory(cat, introSeen = false) {
     render();
     let n;
     try {
-      n = await draw(cat);
+      n = await draw(cat, S.pkg.draw);
     } catch (err) {
       S.busy = "";
       S.view = "home";
@@ -420,7 +429,7 @@ function renderProfile() {
   mount(
     header(),
     el("h1", {}, t("welcome")),
-    el("p", {}, t("intro")),
+    el("p", {}, t("intro", introParams())),
     el("label", { class: "label", for: "name" }, t("name_label")),
     name,
     el("p", { class: "label" }, t("gender_label")),
@@ -431,27 +440,35 @@ function renderProfile() {
 
 function renderHome() {
   const p = S.pkg;
+  const ip = introParams();
+  const required = p.categories.reduce((n, c) => n + Math.min(p.quota, doneGroups(c.key)), 0);
+  const all = p.categories.reduce((n, c) => n + doneGroups(c.key), 0);
   mount(
     header(),
     el("h1", {}, t("hello", { name: S.profile.name })),
-    el("p", {}, t("intro")),
+    el("p", { class: required >= ip.total ? "verdict ok" : "do" }, required >= ip.total ? t("quota_done", { n: p.draw }) : t("quota_summary", { total: ip.total, done: required, all })),
+    el("p", {}, t("intro", ip)),
     el("ul", { class: "tips" }, S.L.tips.map((x) => el("li", {}, x))),
     el("p", { id: "model", class: "status" }),
     p.categories.map((c) => {
       const left = segmentsOf(c.key).filter((s) => !isDone(s)).length;
-      const cards = S.claimed[c.key].length;
       const remaining = Math.max(0, p.units[c.key].flat().length - (S.taken[c.key] || 0));
+      const current = S.groups[c.key].find((g) => !g.every(cardDone));
+      const started = current && current.some((id) => S.pkg.cards[id].some(isDone));
+      const label = S.busy === c.key ? t("drawing") : left ? (started ? t("resume") : t("start")) : t("draw_extra", { n: p.draw });
       return el(
         "section",
         { class: "session" },
         el("h2", {}, c.title),
         el("p", { class: "muted" }, c.intro),
-        el("p", { class: "muted" }, cards ? t("progress", { cards, left }) : t("not_started"), " · ", t("pool_left", { n: remaining })),
         el(
-          "button",
-          { class: "primary", disabled: S.busy === c.key || (!left && !remaining), onclick: () => openCategory(c.key) },
-          S.busy === c.key ? t("drawing") : left ? t("resume") : t("draw", { n: p.draw, m: c.minutes }),
+          "p",
+          { class: "muted" },
+          t("cat_progress", { done: doneGroups(c.key), q: p.quota, m: c.minutes }),
+          current ? t("cat_current", { a: current.filter(cardDone).length, b: current.length }) : "",
         ),
+        el("div", { class: "bar" }, el("div", { style: `width:${current ? (100 * current.filter(cardDone).length) / current.length : 100}%` })),
+        el("button", { class: left ? "primary" : "secondary", disabled: S.busy === c.key || (!left && !remaining), onclick: () => openCategory(c.key) }, label),
       );
     }),
   );
@@ -588,7 +605,7 @@ function renderEnd() {
           el("button", { class: "primary", onclick: () => (S.skipped.clear(), openCategory(S.cat, true)) }, t("record_pending")),
           home,
         ]
-      : [el("h2", {}, t("chunk_done")), el("button", { class: "primary", onclick: () => openCategory(S.cat) }, t("draw_more", { n: S.pkg.draw })), home],
+      : [el("h2", {}, t("chunk_done")), home, el("button", { class: "secondary", onclick: () => openCategory(S.cat) }, t("draw_extra", { n: S.pkg.draw }))],
   );
   renderStatus();
 }
@@ -617,6 +634,12 @@ async function enter() {
   mount(el("p", { class: "muted" }, t("opening")));
   try {
     await refresh();
+    for (const c of S.pkg.categories) {
+      for (let k = S.groups[c.key].length; k < S.pkg.quota; k++) {
+        mount(el("p", { class: "muted" }, t("drawing_quota")));
+        await draw(c.key, S.pkg.draw);
+      }
+    }
   } catch (err) {
     return mount(el("p", { class: "note bad" }, t("error", { msg: err.message })));
   }
