@@ -3,9 +3,7 @@ import { runChecks } from "./lib/checks.js";
 import { STRINGS } from "./lib/i18n.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-03.1";
-const PRE_PLAY_S = 1.0;
-const POST_PLAY_S = 1.5;
+const VERSION = "2026-12-03.2";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 // After this many failed takes where only the wording check failed, the recorder may vouch for
@@ -16,13 +14,15 @@ const WORDING = new Set(["line_fail", "after_fail", "closing_fail"]);
 const S = {
   pkg: null,
   L: STRINGS.zh,
-  seq: [],
+  profile: null,
+  rid: "",
+  claimed: {},
+  taken: {},
   done: new Set(),
-  avail: new Set(),
+  skipped: new Set(),
   stats: new Map(),
   attempts: new Map(),
   wordingFails: new Map(),
-  clips: new Map(),
   mic: null,
   micWarn: "",
   worker: null,
@@ -31,9 +31,11 @@ const S = {
   calls: new Map(),
   nextId: 0,
   view: "home",
-  session: 0,
+  cat: null,
+  seq: [],
   cur: 0,
   take: null,
+  busy: "",
   queued: 0,
   retryIn: 0,
   failures: 0,
@@ -41,8 +43,7 @@ const S = {
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const keyOf = (seg) => (seg.mode === "companion" ? `c:${seg.file}` : seg.file);
-const storeKey = (k) => `${S.pkg.id}:${k}`;
+const storeKey = (k) => `${S.pkg.id}:${S.rid}:${k}`;
 const t = (k, p = {}) => (typeof S.L[k] === "function" ? S.L[k](p) : S.L[k]);
 
 function el(tag, props, ...kids) {
@@ -76,11 +77,16 @@ async function loadPackage() {
   return JSON.parse(new TextDecoder().decode(plain));
 }
 
+// The recorder's id is derived from their name, so the same name continues on another device.
+async function recorderId(name) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(name.trim()));
+  return [...new Uint8Array(digest)].slice(0, 6).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function post(body) {
-  const p = S.pkg;
-  const res = await fetch(p.endpoint, {
+  const res = await fetch(S.pkg.endpoint, {
     method: "POST",
-    body: JSON.stringify({ recorder: p.recorder, set: p.set, ...body }),
+    body: JSON.stringify({ recorder: S.rid, set: S.pkg.set, ...body }),
   });
   const out = await res.json();
   if (!out.ok) throw new Error(out.error || "server");
@@ -136,14 +142,20 @@ function call(type, payload) {
   });
 }
 
-// ---- server state and uploads ----
+// ---- server state, drawing cards, uploads ----
 
 async function refresh() {
-  const p = S.pkg;
-  const out = await post({ a: "list", partner: p.partner && p.partner.id });
+  const out = await post({ a: "list" });
   for (const f of out.own) S.done.add(f);
-  for (const f of out.mine || []) S.done.add(`c:${f}`);
-  S.avail = new Set(out.forme);
+  S.claimed = Object.fromEntries(S.pkg.categories.map((c) => [c.key, out.claimed[c.key] || []]));
+  S.taken = out.taken;
+}
+
+async function draw(cat) {
+  const out = await post({ a: "claim", category: cat, units: S.pkg.units[cat], n: S.pkg.draw, profile: S.profile });
+  S.claimed[cat] = [...S.claimed[cat], ...out.claimed];
+  S.taken[cat] = out.taken;
+  return out.claimed.length;
 }
 
 async function pump() {
@@ -151,20 +163,13 @@ async function pump() {
   S.pumping = true;
   try {
     for (;;) {
-      const items = (await store.all("queue")).filter((i) => i.key.startsWith(`${S.pkg.id}:`));
+      const items = (await store.all("queue")).filter((i) => i.key.startsWith(`${S.pkg.id}:${S.rid}:`));
       S.queued = items.length;
       renderStatus();
       if (!items.length) break;
       const it = items[0];
       try {
-        await post({
-          a: "put",
-          kind: it.kind,
-          file: it.file,
-          target: it.target,
-          audio: await blobBase64(it.blob),
-          meta: it.meta,
-        });
+        await post({ a: "put", file: it.file, audio: await blobBase64(it.blob), meta: it.meta });
         await store.del("queue", it.key);
         S.failures = 0;
       } catch (err) {
@@ -182,26 +187,43 @@ async function pump() {
 
 // ---- navigation ----
 
-function sessionSegs(si) {
-  return S.seq.filter((s) => s.si === si);
+function segmentsOf(cat) {
+  return S.claimed[cat].flatMap((id) => S.pkg.cards[id].map((seg) => ({ ...seg, cat })));
 }
 
-function waiting(seg) {
-  return seg.mode === "playback" && !S.avail.has(seg.play);
-}
+const isDone = (seg) => S.done.has(seg.file);
 
-function openSession(si) {
-  S.session = si;
-  const segs = sessionSegs(si);
-  const first = segs.find((s) => !S.done.has(keyOf(s)) && !waiting(s));
+async function openCategory(cat, introSeen = false) {
+  S.cat = cat;
+  S.seq = segmentsOf(cat);
+  if (!S.seq.some((s) => !isDone(s))) {
+    S.busy = cat;
+    render();
+    let n;
+    try {
+      n = await draw(cat);
+    } catch (err) {
+      S.busy = "";
+      S.view = "home";
+      render();
+      return alert(t("error", { msg: err.message }));
+    }
+    S.busy = "";
+    if (!n) return showEnd(true);
+    S.seq = segmentsOf(cat);
+    S.skipped.clear();
+  }
+  if (!introSeen && S.seq.some((s) => s.mode === "other" && !isDone(s))) {
+    S.view = "intro";
+    return render();
+  }
+  const first = S.seq.find((s) => !isDone(s) && !S.skipped.has(s.file));
   if (first) goto(S.seq.indexOf(first));
-  else if (segs.every((s) => S.done.has(keyOf(s)))) goto(S.seq.indexOf(segs[0]));
-  else showEnd();
+  else showEnd(false);
 }
 
 function goto(i) {
   S.cur = i;
-  S.session = S.seq[i].si;
   S.take = null;
   S.view = "seg";
   render();
@@ -209,13 +231,18 @@ function goto(i) {
 }
 
 function goNext() {
-  const next = S.seq.find((s, i) => i > S.cur && s.si === S.session && !S.done.has(keyOf(s)));
+  const next = S.seq.find((s, i) => i > S.cur && !isDone(s) && !S.skipped.has(s.file));
   if (next) goto(S.seq.indexOf(next));
-  else showEnd();
+  else showEnd(false);
 }
 
-function showEnd() {
-  S.view = "end";
+function skip(seg) {
+  S.skipped.add(seg.file);
+  goNext();
+}
+
+function showEnd(exhausted) {
+  S.view = exhausted ? "exhausted" : "end";
   S.take = null;
   render();
 }
@@ -230,14 +257,6 @@ async function ensureMic() {
   return S.mic;
 }
 
-async function fetchClip(file) {
-  if (!S.clips.has(file)) {
-    const out = await post({ a: "clip", file });
-    S.clips.set(file, Uint8Array.from(atob(out.audio), (c) => c.charCodeAt(0)).buffer);
-  }
-  return S.clips.get(file).slice(0);
-}
-
 async function record(seg) {
   let mic;
   try {
@@ -246,50 +265,34 @@ async function record(seg) {
     S.take = { state: "error", msg: t("mic_denied") };
     return render();
   }
-  let raw;
   let autoStopped = 0;
-  if (seg.mode === "playback") {
-    S.take = { state: "fetching" };
-    render();
-    const clip = await fetchClip(seg.play);
-    await mic.start();
-    S.take = { state: "playing" };
-    render();
-    await sleep(PRE_PLAY_S * 1000);
-    await mic.play(clip);
-    await sleep(POST_PLAY_S * 1000);
-    raw = await mic.stop();
-  } else {
-    await mic.start();
-    const t0 = performance.now();
-    S.take = { state: "recording" };
-    render();
-    mic.onMeter = (v) => {
-      const bar = document.getElementById("meter");
-      if (bar) bar.style.width = `${Math.min(100, Math.max(0, (20 * Math.log10(v + 1e-6) + 60) * (100 / 60)))}%`;
-    };
-    const timer = setInterval(() => {
-      const s = Math.floor((performance.now() - t0) / 1000);
-      const label = document.getElementById("timer");
-      if (label) label.textContent = t("recording", { s });
-    }, 250);
-    await new Promise((resolve) => {
-      S.take.stop = resolve;
-      setTimeout(() => {
-        autoStopped = seg.max_s;
-        resolve();
-      }, seg.max_s * 1000);
-    });
-    clearInterval(timer);
-    mic.onMeter = null;
-    raw = await mic.stop();
-  }
+  await mic.start();
+  const t0 = performance.now();
+  S.take = { state: "recording" };
+  render();
+  mic.onMeter = (v) => {
+    const bar = document.getElementById("meter");
+    if (bar) bar.style.width = `${Math.min(100, Math.max(0, (20 * Math.log10(v + 1e-6) + 60) * (100 / 60)))}%`;
+  };
+  const timer = setInterval(() => {
+    const label = document.getElementById("timer");
+    if (label) label.textContent = t("recording", { s: Math.floor((performance.now() - t0) / 1000) });
+  }, 250);
+  await new Promise((resolve) => {
+    S.take.stop = resolve;
+    setTimeout(() => {
+      autoStopped = seg.max_s;
+      resolve();
+    }, seg.max_s * 1000);
+  });
+  clearInterval(timer);
+  mic.onMeter = null;
+  const raw = await mic.stop();
   await analyse(seg, raw, mic.rate, autoStopped);
 }
 
 async function analyse(seg, raw, rate, autoStopped) {
-  const key = keyOf(seg);
-  S.attempts.set(key, (S.attempts.get(key) || 0) + 1);
+  S.attempts.set(seg.file, (S.attempts.get(seg.file) || 0) + 1);
   S.take = { state: S.model.state === "ready" ? "analysing" : "waiting_model" };
   render();
   try {
@@ -304,20 +307,10 @@ async function analyse(seg, raw, rate, autoStopped) {
       { stats, x16 },
       { transcribe: (parts) => call("asr", { parts }), statsOf: (f) => S.stats.get(f) },
     );
-    const blob = wavBlob(raw, rate);
     const failed = results.filter((r) => r.ok === false);
-    if (failed.length && failed.every((r) => WORDING.has(r.k))) S.wordingFails.set(key, (S.wordingFails.get(key) || 0) + 1);
-    S.take = {
-      state: "result",
-      blob,
-      url: URL.createObjectURL(blob),
-      rate,
-      stats,
-      texts,
-      results,
-      autoStopped,
-      pass: results.every((r) => r.ok !== false),
-    };
+    if (failed.length && failed.every((r) => WORDING.has(r.k))) S.wordingFails.set(seg.file, (S.wordingFails.get(seg.file) || 0) + 1);
+    const blob = wavBlob(raw, rate);
+    S.take = { state: "result", blob, url: URL.createObjectURL(blob), rate, stats, texts, results, autoStopped, pass: !failed.length };
   } catch (err) {
     S.take = { state: "error", msg: t("error", { msg: err.message }) };
   }
@@ -326,20 +319,19 @@ async function analyse(seg, raw, rate, autoStopped) {
 
 async function accept(seg, vouched = false) {
   const tk = S.take;
-  const key = keyOf(seg);
   const p = S.pkg;
   const meta = {
     version: VERSION,
     package: p.id,
     set: p.set,
-    recorder: p.recorder,
+    recorder: S.rid,
+    name: S.profile.name,
+    gender: S.profile.gender,
     file: seg.file,
-    kind: seg.mode === "companion" ? "companion" : "take",
-    for_recorder: seg.mode === "companion" ? p.partner.id : undefined,
     card: seg.card,
     segment: seg.segment,
+    mode: seg.mode,
     say: seg.say,
-    played: seg.play,
     rate: tk.rate,
     asr: p.asr,
     stats: tk.stats,
@@ -347,21 +339,14 @@ async function accept(seg, vouched = false) {
     results: tk.results,
     confirmed: seg.confirm ? true : undefined,
     vouched: vouched || undefined,
-    attempts: S.attempts.get(key),
+    attempts: S.attempts.get(seg.file),
     device: S.mic.device(),
     recorded_at: new Date().toISOString(),
   };
-  await store.put("queue", {
-    key: storeKey(key),
-    kind: meta.kind,
-    file: seg.file,
-    target: meta.for_recorder,
-    blob: tk.blob,
-    meta,
-  });
-  await store.put("stats", { key: storeKey(key), stats: tk.stats });
-  S.stats.set(key, tk.stats);
-  S.done.add(key);
+  await store.put("queue", { key: storeKey(seg.file), file: seg.file, blob: tk.blob, meta });
+  await store.put("stats", { key: storeKey(seg.file), stats: tk.stats });
+  S.stats.set(seg.file, tk.stats);
+  S.done.add(seg.file);
   URL.revokeObjectURL(tk.url);
   pump();
   goNext();
@@ -390,6 +375,7 @@ function renderStatus() {
 
 function header() {
   const busy = S.take && !["result", "error"].includes(S.take.state);
+  if (S.view === "profile") return el("header", {}, el("span"));
   return el(
     "header",
     {},
@@ -398,34 +384,112 @@ function header() {
   );
 }
 
+function renderProfile() {
+  let gender = "";
+  const name = el("input", { id: "name", type: "text", autocomplete: "name", placeholder: t("name_placeholder") });
+  const go = el("button", { class: "primary", disabled: true }, t("start"));
+  const update = () => (go.disabled = !(name.value.trim() && gender));
+  name.addEventListener("input", update);
+  const choices = el(
+    "div",
+    { class: "choices" },
+    S.L.genders.map(([value, label]) =>
+      el(
+        "button",
+        {
+          class: "secondary",
+          onclick: (e) => {
+            gender = value;
+            for (const b of choices.children) b.classList.toggle("chosen", b === e.currentTarget);
+            update();
+          },
+        },
+        label,
+      ),
+    ),
+  );
+  go.addEventListener("click", async () => {
+    S.profile = { name: name.value.trim(), gender };
+    try {
+      localStorage.setItem(`takes:profile:${S.pkg.set}`, JSON.stringify(S.profile));
+    } catch (err) {
+      console.warn("profile not kept on this device", err);
+    }
+    await enter();
+  });
+  mount(
+    header(),
+    el("h1", {}, t("welcome")),
+    el("p", {}, t("intro")),
+    el("label", { class: "label", for: "name" }, t("name_label")),
+    name,
+    el("p", { class: "label" }, t("gender_label")),
+    choices,
+    el("div", { class: "controls" }, go),
+  );
+}
+
 function renderHome() {
   const p = S.pkg;
   mount(
     header(),
-    el("h1", {}, t("hello", { name: p.name })),
+    el("h1", {}, t("hello", { name: S.profile.name })),
     el("p", {}, t("intro")),
     el("ul", { class: "tips" }, S.L.tips.map((x) => el("li", {}, x))),
     el("p", { id: "model", class: "status" }),
-    p.sessions.map((s, si) => {
-      const segs = sessionSegs(si);
-      const done = segs.filter((x) => S.done.has(keyOf(x))).length;
-      const finished = done === segs.length;
+    p.categories.map((c) => {
+      const left = segmentsOf(c.key).filter((s) => !isDone(s)).length;
+      const cards = S.claimed[c.key].length;
+      const remaining = Math.max(0, p.units[c.key].flat().length - (S.taken[c.key] || 0));
       return el(
         "section",
         { class: "session" },
-        el("h2", {}, s.title),
-        s.intro ? el("p", { class: "muted" }, s.intro) : null,
-        el("p", { class: "muted" }, `${t("minutes", { m: s.minutes })} · ${t("count", { done, total: segs.length })}`),
-        el("div", { class: "bar" }, el("div", { style: `width:${(100 * done) / segs.length}%` })),
+        el("h2", {}, c.title),
+        el("p", { class: "muted" }, c.intro),
+        el("p", { class: "muted" }, cards ? t("progress", { cards, left }) : t("not_started"), " · ", t("pool_left", { n: remaining })),
         el(
           "button",
-          { class: finished ? "secondary" : "primary", onclick: () => openSession(si) },
-          finished ? t("redo_any") : done ? t("resume") : t("start"),
+          { class: "primary", disabled: S.busy === c.key || (!left && !remaining), onclick: () => openCategory(c.key) },
+          S.busy === c.key ? t("drawing") : left ? t("resume") : t("draw", { n: p.draw, m: c.minutes }),
         ),
       );
     }),
   );
   renderModel();
+  renderStatus();
+}
+
+function renderIntro() {
+  const lines = S.seq.filter((s) => s.mode === "other" && !isDone(s));
+  const text = lines.map((s, i) => `${i + 1}. ${s.say}`).join("\n");
+  const copied = el("span", { class: "muted" });
+  mount(
+    header(),
+    el("h2", {}, t("others_title", { n: lines.length })),
+    el("p", {}, t("others_body")),
+    el("pre", { class: "lines" }, text),
+    el(
+      "div",
+      { class: "controls" },
+      el(
+        "button",
+        {
+          class: "secondary",
+          onclick: async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              copied.textContent = t("copied");
+            } catch (err) {
+              copied.textContent = t("copy_failed");
+            }
+          },
+        },
+        t("copy"),
+      ),
+      copied,
+      el("button", { class: "primary", onclick: () => openCategory(S.cat, true) }, t("start")),
+    ),
+  );
   renderStatus();
 }
 
@@ -442,13 +506,10 @@ function resultList(results) {
 function controls(seg) {
   const tk = S.take;
   if (!tk) {
-    if (waiting(seg)) {
-      return [el("p", { class: "note" }, t("wait_partner", { partner: S.pkg.partner.name })), el("button", { class: "primary", onclick: goNext }, t("next"))];
-    }
-    const playback = seg.mode === "playback";
     return [
-      el("button", { class: "record", onclick: () => record(seg) }, playback ? t("play_start") : t("record")),
-      el("p", { class: "muted" }, playback ? t("play_hint") : t("record_hint")),
+      el("button", { class: "record", onclick: () => record(seg) }, t("record")),
+      el("p", { class: "muted" }, t("record_hint")),
+      seg.mode === "other" ? el("button", { class: "secondary", onclick: () => skip(seg) }, t("skip_other")) : null,
       S.micWarn ? el("p", { class: "note" }, t("mic_processed", { which: S.micWarn })) : null,
     ];
   }
@@ -459,23 +520,25 @@ function controls(seg) {
       el("div", { class: "meter" }, el("div", { id: "meter" })),
     ];
   }
-  if (["fetching", "playing", "analysing", "waiting_model"].includes(tk.state)) {
-    const label = { fetching: "fetching", playing: "playing", analysing: "analyzing", waiting_model: "waiting_model" }[tk.state];
-    return [el("p", { class: "busy-text" }, t(label)), tk.state === "waiting_model" ? el("p", { id: "model", class: "status" }) : null];
+  if (["analysing", "waiting_model"].includes(tk.state)) {
+    return [
+      el("p", { class: "busy-text" }, t(tk.state === "analysing" ? "analyzing" : "waiting_model")),
+      tk.state === "waiting_model" ? el("p", { id: "model", class: "status" }) : null,
+    ];
   }
   if (tk.state === "error") {
     return [el("p", { class: "note bad" }, tk.msg), el("button", { class: "primary", onclick: () => ((S.take = null), render()) }, t("retake"))];
   }
-  const verdict = el("p", { class: `verdict ${tk.pass ? "ok" : "bad"}` }, tk.pass ? t("pass") : t("fail"));
   const retake = (cls) => el("button", { class: cls, onclick: () => ((S.take = null), render()) }, t("retake"));
-  const canVouch = !tk.pass && (S.wordingFails.get(keyOf(seg)) || 0) >= VOUCH_AFTER && tk.results.filter((r) => r.ok === false).every((r) => WORDING.has(r.k));
+  const canVouch =
+    !tk.pass && (S.wordingFails.get(seg.file) || 0) >= VOUCH_AFTER && tk.results.filter((r) => r.ok === false).every((r) => WORDING.has(r.k));
   const buttons = !tk.pass
     ? [retake("primary"), canVouch ? el("button", { class: "secondary", onclick: () => accept(seg, true) }, t("vouch")) : null]
     : seg.confirm
       ? [el("p", { class: "confirm" }, seg.confirm), el("button", { class: "primary", onclick: () => accept(seg) }, t("yes_next")), retake("secondary")]
       : [el("button", { class: "primary", onclick: () => accept(seg) }, t("next")), retake("secondary")];
   return [
-    verdict,
+    el("p", { class: `verdict ${tk.pass ? "ok" : "bad"}` }, tk.pass ? t("pass") : t("fail")),
     tk.autoStopped ? el("p", { class: "muted" }, t("auto_stopped", { s: tk.autoStopped })) : null,
     resultList(tk.results),
     el("audio", { controls: true, src: tk.url, preload: "auto" }),
@@ -485,12 +548,12 @@ function controls(seg) {
 
 function renderSeg() {
   const seg = S.seq[S.cur];
-  const segs = sessionSegs(seg.si);
-  const pos = segs.indexOf(seg) + 1;
-  const prev = segs[pos - 2];
+  const done = S.seq.filter(isDone).length;
+  const cat = S.pkg.categories.find((c) => c.key === seg.cat);
+  const prev = S.seq[S.cur - 1];
   mount(
     header(),
-    el("p", { class: "muted" }, `${S.pkg.sessions[seg.si].title} · ${pos}/${segs.length}`, S.done.has(keyOf(seg)) ? ` · ${t("finished")}` : ""),
+    el("p", { class: "muted" }, `${cat.title} · ${t("seg_progress", { done, total: S.seq.length })}`, isDone(seg) ? ` · ${t("finished")}` : ""),
     el(
       "section",
       { class: "card" },
@@ -504,7 +567,7 @@ function renderSeg() {
     seg.example ? el("div", { class: "example" }, el("p", { class: "label" }, t("example")), el("p", {}, seg.example)) : null,
     el("div", { class: "controls" }, controls(seg)),
     prev && (!S.take || ["result", "error"].includes(S.take.state))
-      ? el("button", { class: "link", onclick: () => goto(S.seq.indexOf(prev)) }, `← ${t("back")}`)
+      ? el("button", { class: "link", onclick: () => goto(S.cur - 1) }, `← ${t("back")}`)
       : null,
   );
   renderModel();
@@ -512,36 +575,53 @@ function renderSeg() {
 }
 
 function renderEnd() {
-  const segs = sessionSegs(S.session);
-  const pending = segs.filter((s) => !S.done.has(keyOf(s)));
-  const allDone = S.seq.every((s) => S.done.has(keyOf(s)));
+  const pending = S.seq.filter((s) => !isDone(s));
+  const home = el("button", { class: "secondary", onclick: () => ((S.view = "home"), render()) }, t("home"));
+  if (S.view === "exhausted") return mount(header(), el("h2", {}, t("exhausted")), home);
   mount(
     header(),
     pending.length
       ? [
-          el("h2", {}, t("pending_title", { n: pending.length, partner: S.pkg.partner.name })),
+          el("h2", {}, t("pending_title", { n: pending.length })),
           el("p", {}, t("pending_body")),
-          el(
-            "button",
-            {
-              class: "primary",
-              onclick: async () => {
-                await refresh();
-                openSession(S.session);
-              },
-            },
-            t("check_again"),
-          ),
+          el("pre", { class: "lines" }, pending.map((s) => `${s.title}: ${s.say}`).join("\n")),
+          el("button", { class: "primary", onclick: () => (S.skipped.clear(), openCategory(S.cat, true)) }, t("record_pending")),
+          home,
         ]
-      : [el("h2", {}, allDone ? t("all_done") : t("session_done")), el("button", { class: "primary", onclick: () => ((S.view = "home"), render()) }, t("home"))],
+      : [el("h2", {}, t("chunk_done")), el("button", { class: "primary", onclick: () => openCategory(S.cat) }, t("draw_more", { n: S.pkg.draw })), home],
   );
   renderStatus();
 }
 
 function render() {
-  if (S.view === "home") renderHome();
+  if (S.view === "profile") renderProfile();
+  else if (S.view === "home") renderHome();
+  else if (S.view === "intro") renderIntro();
   else if (S.view === "seg") renderSeg();
   else renderEnd();
+}
+
+async function enter() {
+  S.rid = await recorderId(S.profile.name);
+  try {
+    for (const row of await store.all("stats")) {
+      if (row.key.startsWith(`${S.pkg.id}:${S.rid}:`)) S.stats.set(row.key.split(":").pop(), row.stats);
+    }
+    for (const row of await store.all("queue")) {
+      if (row.key.startsWith(`${S.pkg.id}:${S.rid}:`)) S.done.add(row.key.split(":").pop());
+    }
+  } catch (err) {
+    console.warn("local storage unavailable", err);
+  }
+  S.view = "home";
+  mount(el("p", { class: "muted" }, t("opening")));
+  try {
+    await refresh();
+  } catch (err) {
+    return mount(el("p", { class: "note bad" }, t("error", { msg: err.message })));
+  }
+  render();
+  pump();
 }
 
 async function boot() {
@@ -554,26 +634,16 @@ async function boot() {
   }
   S.L = STRINGS[S.pkg.ui];
   document.documentElement.lang = S.pkg.ui === "zh" ? "zh-CN" : "en";
-  S.seq = S.pkg.sessions.flatMap((s, si) => s.segments.map((seg) => ({ ...seg, si })));
   startWorker();
   S.modelReady.catch(() => {});
   try {
-    for (const row of await store.all("stats")) {
-      if (row.key.startsWith(`${S.pkg.id}:`)) S.stats.set(row.key.slice(S.pkg.id.length + 1), row.stats);
-    }
-    for (const row of await store.all("queue")) {
-      if (row.key.startsWith(`${S.pkg.id}:`)) S.done.add(row.key.slice(S.pkg.id.length + 1));
-    }
+    S.profile = JSON.parse(localStorage.getItem(`takes:profile:${S.pkg.set}`) || "null");
   } catch (err) {
-    console.warn("local storage unavailable", err);
+    S.profile = null;
   }
-  try {
-    await refresh();
-  } catch (err) {
-    console.warn("server list failed", err);
-  }
+  if (S.profile) return enter();
+  S.view = "profile";
   render();
-  pump();
 }
 
 window.addEventListener("beforeunload", (e) => {

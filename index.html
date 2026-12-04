@@ -86,6 +86,12 @@
       .results .mark { width: 1em; flex: none; }
       .confirm { font-weight: 600; margin-top: 6px; }
       audio { width: 100%; }
+      input[type="text"] { font: inherit; width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+      .choices { display: flex; gap: 10px; }
+      .choices button { flex: 1; }
+      .choices button.chosen { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+      pre.lines { white-space: pre-wrap; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; font: inherit; }
+      button:disabled { opacity: 0.5; cursor: default; }
     </style>
   </head>
   <body>
