@@ -17,17 +17,12 @@ const T = {
   link: "链接不完整或已经失效，请找发给你链接的人。",
   network: "连不上服务器，检查一下网络再试。",
   retry: "重试",
-  name: "名字或昵称（别和别人重名；换设备时填同一个，就能接着录）",
+  name: "名字或昵称（别和别人重名，换设备时填同一个就能接着录）",
   gender: "性别（可选）",
   genders: [["", "不填"], ["female", "女"], ["male", "男"], ["other", "其他"]],
-  native: "你的母语",
-  accent: "口音或方言背景（可选）",
-  role: "你参与过听写产品的开发，或是本研究的成员吗？",
-  choose: "请选择",
-  yes: "是",
-  no: "否",
-  start: "同意并开始",
-  gateNeed: "请勾选两项必选同意，并填写名字、母语和身份。",
+  native: "母语或方言",
+  start: "开始",
+  gateNeed: "勾选同意并填上名字。",
   claiming: "正在分配题目……",
   full: "题目已经分完了，谢谢你愿意参加。",
   progress: ({ i, n, d }) => `第 ${i} / ${n} 张 · 已完成 ${d}`,
@@ -221,14 +216,11 @@ async function agree(form) {
     name: form.querySelector("#name").value.trim(),
     gender: form.querySelector("#gender").value,
     native_language: form.querySelector("#native").value.trim(),
-    accent: form.querySelector("#accent").value.trim(),
-    team_or_developer: form.querySelector("#role").value,
   };
-  if (doc.items.some((i) => i.required && !choices[i.id]) || !profile.name || !profile.native_language || !profile.team_or_developer) {
+  if (doc.items.some((i) => i.required && !choices[i.id]) || !profile.name) {
     S.gateErr = t("gateNeed");
     return render();
   }
-  profile.team_or_developer = profile.team_or_developer === "yes";
   S.session = {
     rid: await recorderId(profile.name),
     profile,
@@ -334,7 +326,7 @@ async function save() {
     saved_at: now(),
     device: { label: device.label, settings: device.settings, ua: device.ua, processing_on: PROCESSING.filter((k) => device.settings[k] === true) },
     consent: s.consent,
-    profile: { gender: s.profile.gender, native_language: s.profile.native_language, accent: s.profile.accent, team_or_developer: s.profile.team_or_developer },
+    profile: { gender: s.profile.gender, native_language: s.profile.native_language },
   };
   try {
     await store.put("queue", { key: queueKey(id), file: id, card_done: true, audio: await take.blob.arrayBuffer(), meta });
@@ -393,15 +385,12 @@ function renderGate() {
   const doc = S.pkg.consent.zh;
   const form = el("form", { onsubmit: (e) => { e.preventDefault(); agree(form); } },
     el("h1", null, S.pkg.terms.title),
-    el("div", { class: "card consent" }, el("h2", null, doc.title), doc.sections.flatMap(([h, p]) => [el("h3", null, h), el("p", null, p)])),
+    el("div", { class: "card consent" }, doc.text.map((p) => el("p", null, p))),
     doc.items.map((item) => el("label", { class: "check" }, el("input", { type: "checkbox", value: item.id }), el("span", null, item.text))),
     el("label", { class: "field" }, el("div", { class: "label" }, t("name")), el("input", { type: "text", id: "name", autocomplete: "nickname" })),
     el("label", { class: "field" }, el("div", { class: "label" }, t("gender")),
       el("select", { id: "gender" }, T.genders.map(([v, label]) => el("option", { value: v }, label)))),
     el("label", { class: "field" }, el("div", { class: "label" }, t("native")), el("input", { type: "text", id: "native", value: "普通话" })),
-    el("label", { class: "field" }, el("div", { class: "label" }, t("accent")), el("input", { type: "text", id: "accent" })),
-    el("label", { class: "field" }, el("div", { class: "label" }, t("role")),
-      el("select", { id: "role" }, el("option", { value: "" }, t("choose")), el("option", { value: "no" }, t("no")), el("option", { value: "yes" }, t("yes")))),
     el("p", { class: "note" }, S.pkg.terms.rules),
     S.gateErr ? el("p", { class: "note bad" }, S.gateErr) : null,
     el("div", { class: "controls" }, el("button", { class: "primary", type: "submit", id: "start" }, t("start"))));
