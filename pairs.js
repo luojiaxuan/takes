@@ -2,7 +2,8 @@
 // the consent text, the card groups and the receiver's address. After agreeing, a person is
 // handed one free group by the receiver, records each card, plays it back in full, types the
 // message they meant, and the card is uploaded as a 16-bit WAV at the browser's rate with a JSON
-// record. Takes wait in IndexedDB until the upload succeeds, so a closed page loses nothing saved.
+// record. Takes wait in IndexedDB until the upload succeeds, so a closed page loses nothing saved;
+// they are kept as bytes, since WebKit refuses to store a Blob there in a private window.
 
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
@@ -50,6 +51,7 @@ const T = {
   done: ({ rid }) => `全部录完了，谢谢。你的代号是 ${rid}，要删除数据时把代号告诉发你链接的人。`,
   wait: "还有录音没传完，先别关这个页面。",
   mic: "无法使用麦克风。允许麦克风权限后再点一次录音。",
+  notSaved: "这张没存下来。换个浏览器打开链接再试，别用无痕模式。",
 };
 
 const S = {
@@ -128,13 +130,11 @@ async function post(body) {
   return out;
 }
 
-function blobBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).split(",")[1]);
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(blob);
-  });
+function bytesBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
 }
 
 // ---- groups and uploads ----
@@ -191,7 +191,7 @@ async function pump() {
       if (!items.length) break;
       const it = items[0];
       try {
-        await post({ a: "put", file: it.file, card_done: it.card_done, audio: await blobBase64(it.blob), meta: it.meta });
+        await post({ a: "put", file: it.file, card_done: it.card_done, audio: bytesBase64(it.audio), meta: it.meta });
         await store.del("queue", it.key);
         S.own.add(it.file);
         S.queuedFiles.delete(it.file);
@@ -336,7 +336,14 @@ async function save() {
     consent: s.consent,
     profile: { gender: s.profile.gender, native_language: s.profile.native_language, accent: s.profile.accent, team_or_developer: s.profile.team_or_developer },
   };
-  await store.put("queue", { key: queueKey(id), file: id, card_done: true, blob: take.blob, meta });
+  try {
+    await store.put("queue", { key: queueKey(id), file: id, card_done: true, audio: await take.blob.arrayBuffer(), meta });
+  } catch (err) {
+    console.warn("not saved", err);
+    S.error = t("notSaved");
+    return render();
+  }
+  S.error = "";
   S.queuedFiles.add(id);
   URL.revokeObjectURL(take.url);
   delete S.takes[id];
