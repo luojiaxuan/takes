@@ -134,16 +134,19 @@ function bytesBase64(buffer) {
 
 // ---- groups and uploads ----
 
-// One free group, from the lowest round that still has one. A group is claimed as one id; its
-// cards are <group>-01, <group>-02, ..., which the receiver maps back to the claim.
+// One free group, from the lowest round and tier that still has one; the groups of a tier
+// together cover every item. A group is claimed as one id; its cards are <group>-01, <group>-02,
+// ..., which the receiver maps back to the claim.
 async function claimGroup(taken) {
-  const first = Math.min(S.pkg.rounds.length - 1, Math.floor(taken / S.pkg.rounds[0].length));
+  const first = Math.min(S.pkg.rounds.length - 1, Math.floor(taken / S.pkg.rounds[0].flat().length));
   const order = [...S.pkg.rounds.keys()].slice(first).concat([...S.pkg.rounds.keys()].slice(0, first));
   const p = S.session.profile;
   for (const r of order) {
-    const units = S.pkg.rounds[r].map((g) => [g]);
-    const out = await post({ a: "claim", category: S.pkg.category, units, n: 1, profile: { name: p.name, gender: p.gender } });
-    if (out.claimed.length) return out.claimed[0];
+    for (const tier of S.pkg.rounds[r]) {
+      const units = tier.map((g) => [g]);
+      const out = await post({ a: "claim", category: S.pkg.category, units, n: 1, profile: { name: p.name, gender: p.gender } });
+      if (out.claimed.length) return out.claimed[0];
+    }
   }
   return null;
 }
