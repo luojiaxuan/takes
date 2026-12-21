@@ -3,7 +3,7 @@ import { runChecks } from "./lib/checks.js";
 import { STRINGS } from "./lib/i18n.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-03.4";
+const VERSION = "2026-12-21.1";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 // After this many failed takes where only the wording check failed, the recorder may vouch for
@@ -95,6 +95,14 @@ async function post(body) {
   return out;
 }
 
+function bytesBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// Takes queued by pages before 2026-12-21 hold a Blob.
 function blobBase64(blob) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -184,7 +192,8 @@ async function pump() {
       if (!items.length) break;
       const it = items[0];
       try {
-        await post({ a: "put", file: it.file, card_done: it.card_done, audio: await blobBase64(it.blob), meta: it.meta });
+        const audio = it.audio ? bytesBase64(it.audio) : await blobBase64(it.blob);
+        await post({ a: "put", file: it.file, card_done: it.card_done, audio, meta: it.meta });
         await store.del("queue", it.key);
         S.failures = 0;
       } catch (err) {
@@ -364,8 +373,15 @@ async function accept(seg, vouched = false) {
     device: S.mic.device(),
     recorded_at: new Date().toISOString(),
   };
+  // The take is queued as bytes: WebKit refuses to store a Blob in IndexedDB in a private window.
+  try {
+    await store.put("queue", { key: storeKey(seg.file), file: seg.file, card_done: cardDone(seg.card), audio: await tk.blob.arrayBuffer(), meta });
+  } catch (err) {
+    console.warn("take not saved", err);
+    S.take = { state: "error", msg: t("not_saved") };
+    return render();
+  }
   S.done.add(seg.file);
-  await store.put("queue", { key: storeKey(seg.file), file: seg.file, card_done: cardDone(seg.card), blob: tk.blob, meta });
   await store.put("stats", { key: storeKey(seg.file), stats: tk.stats });
   S.stats.set(seg.file, tk.stats);
   URL.revokeObjectURL(tk.url);
