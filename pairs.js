@@ -8,7 +8,7 @@
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-21.1";
+const VERSION = "2026-12-23.1";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 
@@ -21,6 +21,7 @@ const T = {
   gender: "性别（可选）",
   genders: [["", "不填"], ["female", "女"], ["male", "男"], ["other", "其他"]],
   native: "母语或方言",
+  openreview: "OpenReview 主页链接或 ID（可选）",
   start: "开始",
   gateNeed: "勾选同意并填上名字。",
   claiming: "正在分配题目……",
@@ -219,6 +220,7 @@ async function agree(form) {
     name: form.querySelector("#name").value.trim(),
     gender: form.querySelector("#gender").value,
     native_language: form.querySelector("#native").value.trim(),
+    openreview: form.querySelector("#openreview").value.trim(),
   };
   if (doc.items.some((i) => i.required && !choices[i.id]) || !profile.name) {
     S.gateErr = t("gateNeed");
@@ -329,7 +331,7 @@ async function save() {
     saved_at: now(),
     device: { label: device.label, settings: device.settings, ua: device.ua, processing_on: PROCESSING.filter((k) => device.settings[k] === true) },
     consent: s.consent,
-    profile: { gender: s.profile.gender, native_language: s.profile.native_language },
+    profile: { gender: s.profile.gender, native_language: s.profile.native_language, openreview: s.profile.openreview },
   };
   try {
     await store.put("queue", { key: queueKey(id), file: id, card_done: true, audio: await take.blob.arrayBuffer(), meta });
@@ -394,6 +396,7 @@ function renderGate() {
     el("label", { class: "field" }, el("div", { class: "label" }, t("gender")),
       el("select", { id: "gender" }, T.genders.map(([v, label]) => el("option", { value: v }, label)))),
     el("label", { class: "field" }, el("div", { class: "label" }, t("native")), el("input", { type: "text", id: "native", value: "普通话" })),
+    el("label", { class: "field" }, el("div", { class: "label" }, t("openreview")), el("input", { type: "text", id: "openreview", autocomplete: "off", placeholder: "~San_Zhang1" })),
     el("p", { class: "note" }, S.pkg.terms.rules),
     S.gateErr ? el("p", { class: "note bad" }, S.gateErr) : null,
     el("div", { class: "controls" }, el("button", { class: "primary", type: "submit", id: "start" }, t("start"))));
