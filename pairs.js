@@ -1,14 +1,13 @@
 // Paired reading from one public link. The package (p/<id>.bin, key in the link's fragment) holds
 // the consent text, the card groups and the receiver's address. After agreeing, a person is
-// handed one free group by the receiver, records each card, plays it back in full, types the
-// message they meant, and the card is uploaded as a 16-bit WAV at the browser's rate with a JSON
-// record. Takes wait in IndexedDB until the upload succeeds, so a closed page loses nothing saved;
+// handed one free group by the receiver, records each card, hears it back, and the card is uploaded
+// as a 16-bit WAV at the browser's rate with a JSON record. Takes wait in IndexedDB until the upload succeeds, so a closed page loses nothing saved;
 // they are kept as bytes, since WebKit refuses to store a Blob there in a private window.
 
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-23.1";
+const VERSION = "2026-12-23.2";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 
@@ -23,6 +22,10 @@ const T = {
   native: "母语或方言",
   openreview: "OpenReview 主页链接或 ID（可选）",
   start: "开始",
+  why: "这是在做什么",
+  how: "怎么录",
+  help: "这是在做什么？怎么录？",
+  check: "听一遍，没问题就保存；不满意就重新录。",
   gateNeed: "勾选同意并填上名字。",
   claiming: "正在分配题目……",
   full: "题目已经分完了，谢谢你愿意参加。",
@@ -75,6 +78,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t = (k, p = {}) => (typeof T[k] === "function" ? T[k](p) : T[k]);
 const now = () => new Date().toISOString();
 const sessionKey = () => `pairs:${S.pkg.id}`;
+const introKey = () => `pairs:${S.pkg.id}:intro`;
 const queueKey = (file) => `${S.pkg.id}:${S.session.rid}:${file}`;
 const isDone = (id) => S.own.has(id) || S.queuedFiles.has(id);
 
@@ -232,6 +236,7 @@ async function agree(form) {
     consent: { version: S.pkg.consent.version, document: doc, choices, agreed_at: now() },
   };
   localStorage.setItem(sessionKey(), JSON.stringify(S.session));
+  localStorage.setItem(introKey(), "read");
   ensureMic().catch(() => {});
   scrollTo(0, 0);
   await begin();
@@ -250,6 +255,7 @@ async function toggleRecord() {
   if (S.rec) return S.rec.stop();
   if (S.opening) return;
   let mic;
+  document.getElementById("audio")?.pause();
   S.opening = true;
   render();
   try {
@@ -296,11 +302,12 @@ async function toggleRecord() {
     rate: mic.rate,
     peak,
     played: false,
-    reference: "",
     attempts: (prev ? prev.attempts : 0) + 1,
     recorded_at: now(),
   };
   render();
+  // Some browsers refuse to start playback on their own; the player is there to press.
+  document.getElementById("audio").play().catch(() => {});
 }
 
 async function save() {
@@ -321,7 +328,7 @@ async function save() {
     group: id.split("-")[0],
     sentence: card.sentence,
     situation: card.situation,
-    reference: take.reference,
+    played: take.played,
     duration_s: take.duration_s,
     sample_rate: take.rate,
     peak: take.peak,
@@ -342,6 +349,7 @@ async function save() {
   }
   S.error = "";
   S.queuedFiles.add(id);
+  localStorage.setItem(introKey(), "read");
   URL.revokeObjectURL(take.url);
   delete S.takes[id];
   pump();
@@ -386,10 +394,19 @@ function header() {
     done ? el("span", { id: "status", class: "pill" }, statusText()) : null);
 }
 
+function intro() {
+  const { why, steps, note } = S.pkg.terms;
+  return [
+    el("div", { class: "label" }, t("why")), el("p", null, why),
+    el("div", { class: "label" }, t("how")), el("ol", null, steps.map((s) => el("li", null, s))), el("p", null, note),
+  ];
+}
+
 function renderGate() {
   const doc = S.pkg.consent.zh;
   const form = el("form", { onsubmit: (e) => { e.preventDefault(); agree(form); } },
     el("h1", null, S.pkg.terms.title),
+    el("div", { class: "card intro" }, intro()),
     el("div", { class: "card consent" }, doc.text.map((p) => el("p", null, p))),
     doc.items.map((item) => el("label", { class: "check" }, el("input", { type: "checkbox", value: item.id }), el("span", null, item.text))),
     el("label", { class: "field" }, el("div", { class: "label" }, t("name")), el("input", { type: "text", id: "name", autocomplete: "nickname" })),
@@ -397,7 +414,6 @@ function renderGate() {
       el("select", { id: "gender" }, T.genders.map(([v, label]) => el("option", { value: v }, label)))),
     el("label", { class: "field" }, el("div", { class: "label" }, t("native")), el("input", { type: "text", id: "native", value: "普通话" })),
     el("label", { class: "field" }, el("div", { class: "label" }, t("openreview")), el("input", { type: "text", id: "openreview", autocomplete: "off", placeholder: "~San_Zhang1" })),
-    el("p", { class: "note" }, S.pkg.terms.rules),
     S.gateErr ? el("p", { class: "note bad" }, S.gateErr) : null,
     el("div", { class: "controls" }, el("button", { class: "primary", type: "submit", id: "start" }, t("start"))));
   mount(form);
@@ -409,18 +425,10 @@ function renderCard() {
   const take = S.takes[id];
   S.shown[id] ??= now();
   const recording = Boolean(S.rec);
-  const ref = el("textarea", {
-    id: "reference",
-    disabled: !take || !take.played || recording,
-    oninput: (e) => {
-      take.reference = e.target.value;
-      document.getElementById("save").disabled = !take.reference.trim();
-    },
-  });
-  if (take) ref.value = take.reference;
   const warn = take && (take.peak >= 0.999 ? t("clipped") : take.peak < 0.01 ? t("silent") : "");
   mount(
     header(),
+    el("details", { class: "intro", open: !localStorage.getItem(introKey()) }, el("summary", null, t("help")), intro()),
     el("div", { class: "card" },
       el("p", { class: "muted" }, t("to") + card.recipient),
       el("p", { class: "scenario" }, card.situation),
@@ -440,16 +448,14 @@ function renderCard() {
             src: take.url,
             onended: () => {
               take.played = true;
-              document.getElementById("reference").disabled = false;
             },
           }),
           warn ? el("p", { class: "note bad" }, warn) : null,
-          el("p", { class: "muted" }, S.pkg.terms.ref),
-          ref,
+          el("p", { class: "muted" }, t("check")),
         ]
       : null,
     el("div", { class: "controls" },
-      take && !recording ? el("button", { class: "primary", id: "save", disabled: !take.reference.trim(), onclick: save }, t("save")) : null,
+      take && !recording ? el("button", { class: "primary", id: "save", onclick: save }, t("save")) : null,
       el("div", { class: "row" },
         el("button", { class: "secondary", id: "prev", disabled: recording || S.cur === 0, onclick: () => go(-1) }, t("prev")),
         el("button", { class: "secondary", id: "next", disabled: recording || S.cur === S.cards.length - 1, onclick: () => go(1) }, t("next")))),

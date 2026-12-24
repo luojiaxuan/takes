@@ -9,6 +9,6 @@ What to record comes in an encrypted package under `p/`, opened with the key in 
 fragment, so the page holds no session content itself.
 
 `pairs.html` is a second page for paired reading: one public link hands each person a free group of
-cards from the receiver, and every card is recorded, played back in full and given a typed
-reference before it uploads, with no automatic checks. Its packages are built by
+cards from the receiver, and every card is recorded, played back and uploaded, with no automatic
+checks. The introduction, the consent text and the cards come from the package, built by
 `code/recorder/build_public.py` in the formal-asr-bench repository.
