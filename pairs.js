@@ -7,7 +7,7 @@
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-23.2";
+const VERSION = "2026-12-23.3";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 
@@ -25,7 +25,7 @@ const T = {
   why: "这是在做什么",
   how: "怎么录",
   help: "这是在做什么？怎么录？",
-  check: "听一遍，没问题就保存；不满意就重新录。",
+  check: "光听声音，能听出是卡上的意思吗？听得出就保存，听不出就重新录。",
   gateNeed: "勾选同意并填上名字。",
   claiming: "正在分配题目……",
   full: "题目已经分完了，谢谢你愿意参加。",
