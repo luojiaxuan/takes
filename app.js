@@ -3,7 +3,7 @@ import { runChecks } from "./lib/checks.js";
 import { STRINGS } from "./lib/i18n.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-21.1";
+const VERSION = "2026-12-24.1";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 // After this many failed takes where only the wording check failed, the recorder may vouch for
@@ -21,6 +21,7 @@ const S = {
   taken: {},
   overall: null,
   done: new Set(),
+  redo: new Set(),
   skipped: new Set(),
   stats: new Map(),
   attempts: new Map(),
@@ -46,6 +47,9 @@ const S = {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const storeKey = (k) => `${S.pkg.id}:${S.rid}:${k}`;
+const redoList = () => (location.hash.split(".")[2] || "").split(",").filter(Boolean);
+const redoneKey = () => `takes:redone:${S.rid}:${redoList().join(",")}`;
+const redone = () => JSON.parse(localStorage.getItem(redoneKey()) || "[]");
 const t = (k, p = {}) => (typeof S.L[k] === "function" ? S.L[k](p) : S.L[k]);
 
 function el(tag, props, ...kids) {
@@ -156,7 +160,7 @@ function call(type, payload) {
 
 async function refresh() {
   const out = await post({ a: "list" });
-  for (const f of out.own) S.done.add(f);
+  for (const f of out.own) if (!S.redo.has(f)) S.done.add(f);
   S.groups = Object.fromEntries(S.pkg.categories.map((c) => [c.key, out.groups[c.key] || []]));
   S.claimed = Object.fromEntries(S.pkg.categories.map((c) => [c.key, S.groups[c.key].flat()]));
   S.taken = out.taken;
@@ -382,6 +386,7 @@ async function accept(seg, vouched = false) {
     return render();
   }
   S.done.add(seg.file);
+  if (S.redo.delete(seg.file)) localStorage.setItem(redoneKey(), JSON.stringify([...redone(), seg.file]));
   await store.put("stats", { key: storeKey(seg.file), stats: tk.stats });
   S.stats.set(seg.file, tk.stats);
   URL.revokeObjectURL(tk.url);
@@ -695,6 +700,8 @@ function render() {
 
 async function enter() {
   S.rid = await recorderId(S.profile.name);
+  // A link can end in a list of files to record again: they open as not recorded until their new take is saved.
+  S.redo = new Set(redoList().filter((f) => !redone().includes(f)));
   try {
     for (const row of await store.all("stats")) {
       if (row.key.startsWith(`${S.pkg.id}:${S.rid}:`)) S.stats.set(row.key.split(":").pop(), row.stats);
