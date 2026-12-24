@@ -7,7 +7,7 @@
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-23.4";
+const VERSION = "2026-12-24.1";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 
@@ -25,7 +25,7 @@ const T = {
   why: "这是在做什么",
   how: "怎么录",
   help: "这是在做什么？怎么录？",
-  check: "光听声音，能听出是卡上的意思吗？听得出就保存，听不出就重新录。",
+  check: "放完再保存。光听声音，能听出是卡上的意思吗？听得出就保存，听不出就重新录。",
   gateNeed: "勾选同意并填上名字。",
   claiming: "正在分配题目……",
   full: "题目已经分完了，谢谢你愿意参加。",
@@ -78,7 +78,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t = (k, p = {}) => (typeof T[k] === "function" ? T[k](p) : T[k]);
 const now = () => new Date().toISOString();
 const sessionKey = () => `pairs:${S.pkg.id}`;
-const introKey = () => `pairs:${S.pkg.id}:intro-pause`;
+const introKey = () => `pairs:${S.pkg.id}:intro-tone`;
 const queueKey = (file) => `${S.pkg.id}:${S.session.rid}:${file}`;
 const isDone = (id) => S.own.has(id) || S.queuedFiles.has(id);
 
@@ -450,6 +450,7 @@ function renderCard() {
             src: take.url,
             onended: () => {
               take.played = true;
+              document.getElementById("save").disabled = false;
             },
           }),
           warn ? el("p", { class: "note bad" }, warn) : null,
@@ -457,7 +458,7 @@ function renderCard() {
         ]
       : null,
     el("div", { class: "controls" },
-      take && !recording ? el("button", { class: "primary", id: "save", onclick: save }, t("save")) : null,
+      take && !recording ? el("button", { class: "primary", id: "save", disabled: !take.played, onclick: save }, t("save")) : null,
       el("div", { class: "row" },
         el("button", { class: "secondary", id: "prev", disabled: recording || S.cur === 0, onclick: () => go(-1) }, t("prev")),
         el("button", { class: "secondary", id: "next", disabled: recording || S.cur === S.cards.length - 1, onclick: () => go(1) }, t("next")))),
