@@ -7,7 +7,7 @@
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-23.3";
+const VERSION = "2026-12-23.4";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 
@@ -78,7 +78,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t = (k, p = {}) => (typeof T[k] === "function" ? T[k](p) : T[k]);
 const now = () => new Date().toISOString();
 const sessionKey = () => `pairs:${S.pkg.id}`;
-const introKey = () => `pairs:${S.pkg.id}:intro`;
+const introKey = () => `pairs:${S.pkg.id}:intro-pause`;
 const queueKey = (file) => `${S.pkg.id}:${S.session.rid}:${file}`;
 const isDone = (id) => S.own.has(id) || S.queuedFiles.has(id);
 
@@ -327,6 +327,8 @@ async function save() {
     reading: card.reading,
     group: id.split("-")[0],
     sentence: card.sentence,
+    shown: card.shown,
+    cue: card.cue,
     situation: card.situation,
     played: take.played,
     duration_s: take.duration_s,
@@ -432,7 +434,7 @@ function renderCard() {
     el("div", { class: "card" },
       el("p", { class: "muted" }, t("to") + card.recipient),
       el("p", { class: "scenario" }, card.situation),
-      el("div", { class: "say" }, el("div", { class: "label" }, t("say")), el("p", { class: "line", id: "sentence" }, card.sentence)),
+      el("div", { class: "say" }, el("div", { class: "label" }, t("say")), el("p", { class: "line", id: "sentence" }, card.shown)),
       el("p", { class: "muted" }, card.cue)),
     el("div", { class: "controls" },
       el("button", { class: "record" + (recording ? " on" : ""), id: "record", disabled: S.opening, onclick: toggleRecord },
