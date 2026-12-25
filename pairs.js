@@ -7,7 +7,7 @@
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-24.2";
+const VERSION = "2026-12-25.1";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 
@@ -40,6 +40,7 @@ const T = {
   recording: ({ s }) => `录音中 ${s} 秒`,
   clipped: "有爆音，离麦克风远一点再录一遍。",
   silent: "好像没录到声音，检查一下麦克风再录。",
+  noPause: "没听到“／”那里的停顿。念到那里停久一点，心里数一拍，也别用“嗯”“呃”填，再录一遍。",
   saved: "这张已经保存。想重录的话点“重新录音”。",
   save: "保存，下一张",
   prev: "上一张",
@@ -254,6 +255,50 @@ async function ensureMic() {
   return S.mic;
 }
 
+// A card with a "／" is about the pause there: a take without one is read again, and after RETAKES takes it can be
+// saved as it is, so a noisy room never blocks anyone.
+const PAUSE_MS = 200;
+const RETAKES = 3;
+
+function pauseShare(shown) {
+  const [before, after] = shown.split("／").map((x) => x.replace(/[^\p{L}\p{N}]/gu, "").length);
+  return after === undefined ? null : before / (before + after);
+}
+
+// The longest silence near the place `share` of the way through the speech, in ms, from the energy of 10 ms frames.
+function pauseAt(raw, rate, share) {
+  const hop = Math.floor(rate / 100);
+  const rms = [];
+  for (let i = 0; i + hop <= raw.length; i += hop) {
+    let sum = 0;
+    for (let k = i; k < i + hop; k++) sum += raw[k] * raw[k];
+    rms.push(Math.sqrt(sum / hop));
+  }
+  const smooth = rms.map((v, i) => ((rms[i - 1] ?? 0) + v + (rms[i + 1] ?? 0)) / 3);
+  const sorted = [...smooth].sort((a, b) => a - b);
+  const low = sorted[Math.floor(0.1 * sorted.length)];
+  const high = sorted[Math.floor(0.95 * sorted.length)];
+  const threshold = 1.8 * low < 0.25 * high ? Math.max(0.06 * high, 1.8 * low) : 0.12 * high;
+  const first = smooth.findIndex((v) => v > threshold);
+  const last = smooth.findLastIndex((v) => v > threshold);
+  const gaps = [];
+  for (let i = first; i < last; i++) {
+    if (smooth[i] > threshold) continue;
+    let j = i;
+    while (smooth[j] <= threshold) j++;
+    if (j - i >= 8) gaps.push([i, j]);
+    i = j;
+  }
+  const speech = last - first - gaps.reduce((n, [i, j]) => n + j - i, 0);
+  let longest = 0;
+  let quiet = 0;
+  for (const [i, j] of gaps) {
+    if (Math.abs((i - first - quiet) / speech - share) < 0.18) longest = Math.max(longest, j - i);
+    quiet += j - i;
+  }
+  return longest * 10;
+}
+
 async function toggleRecord() {
   if (S.rec) return S.rec.stop();
   if (S.opening) return;
@@ -298,12 +343,14 @@ async function toggleRecord() {
   const prev = S.takes[id];
   if (prev) URL.revokeObjectURL(prev.url);
   const blob = wavBlob(raw, mic.rate);
+  const share = pauseShare(S.pkg.cards[id].shown);
   S.takes[id] = {
     blob,
     url: URL.createObjectURL(blob),
     duration_s: raw.length / mic.rate,
     rate: mic.rate,
     peak,
+    pause_ms: share === null ? null : pauseAt(raw, mic.rate, share),
     played: false,
     attempts: (prev ? prev.attempts : 0) + 1,
     recorded_at: now(),
@@ -337,6 +384,7 @@ async function save() {
     duration_s: take.duration_s,
     sample_rate: take.rate,
     peak: take.peak,
+    pause_ms: take.pause_ms,
     attempts: take.attempts,
     shown_at: S.shown[id],
     recorded_at: take.recorded_at,
@@ -431,7 +479,9 @@ function renderCard() {
   const take = S.takes[id];
   S.shown[id] ??= now();
   const recording = Boolean(S.rec);
-  const warn = take && (take.peak >= 0.999 ? t("clipped") : take.peak < 0.01 ? t("silent") : "");
+  const noPause = take && take.pause_ms !== null && take.pause_ms < PAUSE_MS;
+  const again = noPause && take.attempts < RETAKES;
+  const warn = take ? [take.peak >= 0.999 && t("clipped"), take.peak < 0.01 ? t("silent") : noPause && t("noPause")].filter(Boolean) : [];
   mount(
     header(),
     el("details", { class: "intro", open: !localStorage.getItem(introKey()) }, el("summary", null, t("help")), intro()),
@@ -455,15 +505,15 @@ function renderCard() {
             src: take.url,
             onended: () => {
               take.played = true;
-              document.getElementById("save").disabled = false;
+              document.getElementById("save").disabled = again;
             },
           }),
-          warn ? el("p", { class: "note bad" }, warn) : null,
+          warn.map((w) => el("p", { class: "note bad" }, w)),
           el("p", { class: "muted" }, t("check")),
         ]
       : null,
     el("div", { class: "controls" },
-      take && !recording ? el("button", { class: "primary", id: "save", disabled: !take.played, onclick: save }, t("save")) : null,
+      take && !recording ? el("button", { class: "primary", id: "save", disabled: again || !take.played, onclick: save }, t("save")) : null,
       el("div", { class: "row" },
         el("button", { class: "secondary", id: "prev", disabled: recording || S.cur === 0, onclick: () => go(-1) }, t("prev")),
         el("button", { class: "secondary", id: "next", disabled: recording || S.cur === S.cards.length - 1, onclick: () => go(1) }, t(isDone(id) ? "next" : "skip")))),
