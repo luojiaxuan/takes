@@ -7,7 +7,7 @@
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-24.1";
+const VERSION = "2026-12-24.2";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 
@@ -29,7 +29,7 @@ const T = {
   gateNeed: "勾选同意并填上名字。",
   claiming: "正在分配题目……",
   full: "题目已经分完了，谢谢你愿意参加。",
-  progress: ({ i, n, d }) => `第 ${i} / ${n} 张 · 已完成 ${d}`,
+  progress: ({ i, n, d }) => `第 ${i} / ${n} 张 · 已完成 ${d} 张，还差 ${n - d} 张`,
   code: ({ rid }) => ` · 代号 ${rid}`,
   to: "发给：",
   say: "照着念",
@@ -44,6 +44,8 @@ const T = {
   save: "保存，下一张",
   prev: "上一张",
   next: "下一张",
+  skip: "先跳过，最后再录",
+  back: ({ n }) => `后面的都录完了，现在补前面跳过的 ${n} 张，补完就结束，其他的不用重录。`,
   queued: ({ n }) => `还有 ${n} 条在上传`,
   retryIn: ({ s }) => `上传失败，${s} 秒后重试`,
   uploaded: "都已上传",
@@ -72,6 +74,7 @@ const S = {
   retryIn: 0,
   failures: 0,
   pumping: false,
+  wrapped: false,
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -359,6 +362,7 @@ async function save() {
   const any = S.cards.findIndex((x) => !isDone(x));
   if (any < 0) S.view = "done";
   else S.cur = next < 0 ? any : next;
+  if (next < 0) S.wrapped = true;
   scrollTo(0, 0);
   render();
 }
@@ -431,6 +435,7 @@ function renderCard() {
   mount(
     header(),
     el("details", { class: "intro", open: !localStorage.getItem(introKey()) }, el("summary", null, t("help")), intro()),
+    S.wrapped && !isDone(id) ? el("p", { class: "note", id: "back" }, t("back", { n: S.cards.filter((x) => !isDone(x)).length })) : null,
     el("div", { class: "card" },
       el("p", { class: "muted" }, t("to") + card.recipient),
       el("p", { class: "scenario" }, card.situation),
@@ -461,7 +466,7 @@ function renderCard() {
       take && !recording ? el("button", { class: "primary", id: "save", disabled: !take.played, onclick: save }, t("save")) : null,
       el("div", { class: "row" },
         el("button", { class: "secondary", id: "prev", disabled: recording || S.cur === 0, onclick: () => go(-1) }, t("prev")),
-        el("button", { class: "secondary", id: "next", disabled: recording || S.cur === S.cards.length - 1, onclick: () => go(1) }, t("next")))),
+        el("button", { class: "secondary", id: "next", disabled: recording || S.cur === S.cards.length - 1, onclick: () => go(1) }, t(isDone(id) ? "next" : "skip")))),
   );
 }
 
