@@ -7,7 +7,7 @@
 import { Mic, wavBlob } from "./lib/audio.js";
 import { store } from "./lib/store.js";
 
-const VERSION = "2026-12-25.1";
+const VERSION = "2026-12-26.1";
 const RETRY_S = [5, 15, 60];
 const PROCESSING = ["echoCancellation", "noiseSuppression", "autoGainControl", "voiceIsolation"];
 
@@ -259,14 +259,39 @@ async function ensureMic() {
 // saved as it is, so a noisy room never blocks anyone.
 const PAUSE_MS = 200;
 const RETAKES = 3;
+const RUMBLE_HZ = 75;
 
 function pauseShare(shown) {
   const [before, after] = shown.split("／").map((x) => x.replace(/[^\p{L}\p{N}]/gu, "").length);
   return after === undefined ? null : before / (before + after);
 }
 
+// Room rumble below the voice can be as loud as quiet speech and fill a pause. Fourth-order Butterworth high-pass.
+function withoutRumble(raw, rate) {
+  const w = (2 * Math.PI * RUMBLE_HZ) / rate;
+  let x = raw;
+  for (const q of [0.5412, 1.3066]) {
+    const alpha = Math.sin(w) / (2 * q);
+    const a0 = 1 + alpha;
+    const a1 = (-2 * Math.cos(w)) / a0;
+    const a2 = (1 - alpha) / a0;
+    const b0 = (1 + Math.cos(w)) / 2 / a0;
+    const y = new Float32Array(x.length);
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < x.length; i++) {
+      const v = b0 * (x[i] - 2 * x1 + x2) - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x[i];
+      y2 = y1; y1 = v;
+      y[i] = v;
+    }
+    x = y;
+  }
+  return x;
+}
+
 // The longest silence near the place `share` of the way through the speech, in ms, from the energy of 10 ms frames.
-function pauseAt(raw, rate, share) {
+function pauseAt(recorded, rate, share) {
+  const raw = withoutRumble(recorded, rate);
   const hop = Math.floor(rate / 100);
   const rms = [];
   for (let i = 0; i + hop <= raw.length; i += hop) {
