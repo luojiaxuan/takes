@@ -4,7 +4,7 @@
 // alongside a silent WAV because the receiver stores recordings. A link that ends in ".test" lets one pick any task, and its answers go
 // to a set of their own.
 
-const VERSION = "2026-12-28.1";
+const VERSION = "2026-12-28.2";
 const CATEGORY = { B: "turn_end", A: "interrupt", C: "context" };
 const ORDER = ["B", "A", "C"];
 const UPLOAD_EVERY = 10;
@@ -109,30 +109,55 @@ async function claim(parts) {
   return null;
 }
 
-// The task this person holds at the receiver, or a new one. A task on which nothing was uploaded for three days is given away.
+const holds = (listing) => ORDER.flatMap((p) => listing.groups[CATEGORY[p]].flat());
+
+// A request can fail on the way, and a claim can go through with its answer lost.
+async function insist(attempt) {
+  for (const wait of [2, 5, 10]) {
+    try {
+      return await attempt();
+    } catch (error) {
+      console.warn(error);
+      await sleep(wait * 1000);
+    }
+  }
+  return attempt();
+}
+
+// The task this person holds besides the ones in `known`, or a new one from a part after the last known. A task on which nothing was
+// uploaded for three days is given away by the receiver.
+const obtain = (known) => insist(async () => {
+  const listing = await post({ a: "list" });
+  return holds(listing).filter((t) => !known.includes(t)).at(-1) || claim(choices(listing, known.at(-1)?.[0]));
+});
+
 // Answers stay on the device they were given on, so a name that holds a task elsewhere is either a second device or a second person.
-async function begin(sameName = false) {
+async function begin() {
   if (session.task && read(recordsKey())) return start(session.task);
-  message("正在分配任务……");
+  message("正在分配任务，可能要十几秒……");
   try {
-    const listing = await post({ a: "list" });
-    const held = ORDER.flatMap((p) => listing.groups[CATEGORY[p]].flat());
-    if (held.length && !session.task && !sameName) {
-      message("这个名字已经领过任务了。如果是你换了设备，之前的进度带不过来，最好回到原来那台接着做，在这里要从头开始。如果不是你，换个名字就行。", ["是我，在这里从头做", () => begin(true)]);
+    if (!session.mine && holds(await insist(() => post({ a: "list" }))).length) {
+      message("这个名字已经领过任务了。如果是你换了设备，之前的进度带不过来，最好回到原来那台接着做，在这里要从头开始。如果不是你，换个名字就行。", ["是我，在这里从头做", () => {
+        session.mine = true;
+        begin();
+      }]);
       main.firstChild.insertAdjacentHTML("beforeend", ` <button id="other">不是我，换个名字</button>`);
       return (by("other").onclick = gate);
     }
-    const task = held.at(-1) || (await claim(choices(listing)));
+    session.mine = true;
+    write(sessionKey(), session);
+    const task = await obtain([]);
     if (!task) return message("任务已经分完了，谢谢你愿意帮忙。");
     start(task);
   } catch (error) {
     console.warn(error);
-    message("连不上服务器，检查一下网络再试。", ["重试", () => begin(sameName)]);
+    message("连不上服务器，检查一下网络再试。", ["重试", begin]);
   }
 }
 
 function start(task) {
   session.task = task;
+  session.tasks = [...new Set([...(session.tasks || []), task])];
   write(sessionKey(), session);
   part = pkg.parts[pkg.tasks[task].part];
   steps = [{ intro: true }, ...pkg.tasks[task].practice.map((clip) => ({ clip, practice: true })), ...pkg.tasks[task].clips.map((clip) => ({ clip }))];
@@ -331,13 +356,13 @@ function finish() {
 }
 
 async function offerMore() {
-  const parts = await post({ a: "list" }).then((listing) => choices(listing, session.task[0]), () => []);
+  const parts = await insist(() => post({ a: "list" })).then((listing) => choices(listing, session.task[0]), () => []);
   if (!parts.length || !by("more")) return;
   by("more").innerHTML = `<p style="margin-top:20px">还有时间的话，可以再做一份别的任务，隔几天再做也行：“${pkg.parts[parts[0]].title}”，大约 ${pkg.parts[parts[0]].minutes} 分钟。</p><button id="again">再做一份</button>`;
   by("again").onclick = async () => {
     if (unsent()) return (by("status").textContent = "这一份的答案还没传完，等一下再点。");
-    message("正在分配任务……");
-    const task = await claim(parts).catch(() => null);
+    message("正在分配任务，可能要十几秒……");
+    const task = await obtain(session.tasks).catch(() => null);
     task ? start(task) : message("没分到，可能刚好被别人领走了，或者网络断了。", ["回到上一页", draw]);
   };
 }
@@ -467,7 +492,7 @@ document.addEventListener("keydown", (event) => {
 try {
   await loadPackage();
   session = read(sessionKey());
-  session?.task && !test ? begin() : gate();
+  session && !test ? begin() : gate();
 } catch (error) {
   console.warn(error);
   message("链接不完整，或者网络没连上。刷新再试一次，还不行就找发给你链接的人。");
