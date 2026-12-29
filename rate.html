@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<title>听录音做选择</title>
+<style>
+:root { --ink: #1d2430; --soft: #5c6675; --line: #d9dee6; --back: #f5f6f8; --card: #fff; --main: #1f5fbf; --pale: #e6eefb; --mark: #c2410c; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--back); color: var(--ink); font: 17px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 24px; margin-bottom: 16px; }
+h1 { font-size: 24px; margin: 0 0 12px; }
+h2 { font-size: 21px; margin: 0 0 8px; }
+p, ul { margin: 0 0 12px; }
+ul { padding-left: 22px; }
+button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 16px; min-height: 44px; cursor: pointer; }
+button:hover:enabled { border-color: var(--main); }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 3px solid var(--pale); outline-offset: 1px; border-color: var(--main); }
+button.main { background: var(--main); border-color: var(--main); color: #fff; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.soft { color: var(--soft); font-size: 15px; }
+.where { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.bar { position: relative; height: 36px; margin: 6px 0 2px; cursor: pointer; }
+.bar i { position: absolute; top: 14px; left: 0; height: 8px; border-radius: 4px; }
+.bar .all { width: 100%; background: var(--line); }
+.bar .heard { background: #b9c9e6; }
+.bar .now { background: var(--main); }
+.bar .mark { top: 4px; width: 3px; height: 28px; border-radius: 2px; background: var(--mark); }
+.answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 8px 0 14px; }
+.answers button { padding: 14px 10px; }
+.answers button[aria-pressed=true] { background: var(--pale); border-color: var(--main); font-weight: 600; }
+textarea { width: 100%; min-height: 46px; font: inherit; font-size: 15px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+.bad { color: var(--mark); }
+.answers.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.answers.five button { padding: 12px 4px; }
+.links { overflow-wrap: anywhere; }
+label { display: block; margin: 0 0 14px; }
+input[type=text] { font: inherit; width: 100%; padding: 10px 12px; margin-top: 4px; border: 1px solid var(--line); border-radius: 8px; }
+fieldset { border: 0; padding: 0; margin: 0 0 14px; }
+legend { padding: 0; margin-bottom: 4px; }
+.choice { display: inline-flex; align-items: center; gap: 8px; margin: 0 24px 0 0; min-height: 44px; }
+.choice input { width: 18px; height: 18px; }
+</style>
+</head>
+<body>
+<main id="main"><section>正在加载……</section></main>
+<audio id="audio" preload="auto"></audio>
+<script type="module" src="rate.js"></script>
+</body>
+</html>

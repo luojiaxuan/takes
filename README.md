@@ -12,3 +12,8 @@ fragment, so the page holds no session content itself.
 cards from the receiver, and every card is recorded, played back and uploaded, with no automatic
 checks. The introduction, the consent text and the cards come from the package, built by
 `code/recorder/build_public.py` in the formal-asr-bench repository.
+
+`rate.html` is a listening questionnaire: one public link hands each person a free task from the
+receiver, plays its clips and uploads the answers. The questions, the tasks and the clips come
+encrypted, one file per clip in `p/<package>/`. A link that ends in `.test` opens any task and keeps
+its answers apart.
