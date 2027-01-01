@@ -1,10 +1,11 @@
 // Listening questionnaire from one public link. The package (p/<id>.bin, key in the link's fragment) holds the texts, the tasks and
 // the receiver's address; each clip is an encrypted file in p/<id>/. A person gives a name and is handed one free task by the receiver,
 // hears each clip to the end, and answers. Answers are kept in localStorage and uploaded as one JSON record per task and device,
-// alongside a silent WAV because the receiver stores recordings. A link that ends in ".test" lets one pick any task, and its answers go
+// alongside a silent WAV because the receiver stores recordings. Practice clips in `told` show the right answer and the reason once answered.
+// A link that ends in ".test" lets one pick any task, and its answers go
 // to a set of their own.
 
-const VERSION = "2026-12-28.2";
+const VERSION = "2027-01-01.1";
 const CATEGORY = { B: "turn_end", A: "interrupt", C: "context" };
 const ORDER = ["B", "A", "C"];
 const UPLOAD_EVERY = 10;
@@ -258,7 +259,7 @@ const radios = (name, legend, options) => `<fieldset><legend>${legend}</legend>$
 
 function gate() {
   main.innerHTML = `<section><h1>听录音做选择</h1>
-    <p>我们在做一个语音助手的评测，想请你听一些英文对话录音，每段听完选个答案。一共 40 到 55 分钟，可以分几次做，手机、电脑都行，要戴耳机。</p>
+    <p>我们在做一个语音助手的评测，想请你听一些英文对话录音，每段听完选个答案。一共 30 到 50 分钟，可以分几次做，手机、电脑都行，要戴耳机。</p>
     ${/MicroMessenger/i.test(navigator.userAgent) ? `<p><b>先点右上角的“…”，选“在浏览器打开”再做</b>，在微信里直接做，进度容易丢。</p>` : ""}
     <p class="soft">答案只用来做研究，论文里不会出现你的名字。中途不想做了可以随时停。</p>
     <label>名字或昵称<input type="text" id="name" maxlength="40" autocomplete="off"></label>
@@ -309,7 +310,7 @@ function welcome() {
   const seconds = rated().reduce((sum, s) => sum + pkg.clips[s.clip][0], 0);
   const checked = !part.stereo || done() > 0;
   main.innerHTML = `<section><h1>${part.title}</h1>
-    <p>一共 ${rated().length} 段录音，光听约 ${Math.round(seconds / 60)} 分钟，做完大约 ${part.minutes} 分钟，前 4 段是练习。</p>
+    <p>一共 ${rated().length} 段录音，光听约 ${Math.round(seconds / 60)} 分钟，做完大约 ${part.minutes} 分钟，前 ${pkg.tasks[session.task].practice.length} 段是练习。</p>
     <ul>${part.tips.map((t) => `<li>${t}</li>`).join("")}
       <li>每段要从头听到尾一次才能选，之后可以重听、改答案。</li>
       <li>可以分几次做，用同一台设备的同一个浏览器打开原来的链接就能接着做，别用无痕窗口。</li>
@@ -370,7 +371,7 @@ async function offerMore() {
 function intro() {
   main.innerHTML = `<section><h1>${part.title}</h1>${part.lead.map((p) => `<p>${p}</p>`).join("")}
     <p class="soft">用电脑的话可以按键盘：空格播放或暂停，R 从橙线前 ${BEFORE_MARK_S} 秒重听，数字键选答案。</p>
-    <div class="row"><button class="main" id="next">${done() ? "接着做" : "明白了，先练习 4 段"}</button><button id="home">回到首页</button></div></section>`;
+    <div class="row"><button class="main" id="next">${done() ? "接着做" : `明白了，先练习 ${pkg.tasks[session.task].practice.length} 段`}</button><button id="home">回到首页</button></div></section>`;
   const next = steps.findIndex((s) => s.clip && !answered(s.clip));
   by("next").onclick = () => go(next < 0 ? steps.length : next);
   by("home").onclick = () => go(-1);
@@ -378,18 +379,20 @@ function intro() {
 }
 
 function rate({ clip, practice }) {
-  const [length, line] = pkg.clips[clip], old = records[clip];
+  const [length, line, earlier] = pkg.clips[clip], old = records[clip];
   const practices = pkg.tasks[session.task].practice.length, place = practice ? at : at - practices;
   main.innerHTML = `<section>
     <div class="where soft"><span>${practice ? `练习 ${place} / ${practices}` : `第 ${place} / ${rated().length - practices} 段`}</span><span id="status"></span></div>
-    <div class="bar" id="bar"><i class="all"></i><i class="heard"></i><i class="now"></i><i class="mark" style="left:${(line / length) * 100}%"></i></div>
-    <div class="where soft"><span id="time"></span><span>橙线：${part.mark}，${clock(line)}</span></div>
+    <div class="bar" id="bar"><i class="all"></i><i class="heard"></i><i class="now"></i>${earlier ? `<i class="mark earlier" style="left:${(earlier / length) * 100}%"></i>` : ""}<i class="mark" style="left:${(line / length) * 100}%"></i></div>
+    <div class="where soft"><span id="time"></span><span>${earlier ? "灰线：旁边的人在问用户　" : ""}橙线：${part.mark}，${clock(line)}</span></div>
     <div class="row" style="margin-bottom:20px"><button class="main" id="play" disabled>正在加载</button><button id="again" disabled>从橙线前 ${BEFORE_MARK_S} 秒重听</button></div>
     ${part.questions.map((q) => `<h2>${q.text}</h2><div class="answers ${q.options.length === 5 ? "five" : ""}" data-question="${q.id}">${q.options
       .map(([value, text], i) => `<button disabled aria-pressed="${old?.[q.id] === value}">${q.options.length === 5 ? `${i + 1}<br>` : `${i + 1}. `}${text}</button>`).join("")}</div>`).join("")}
     <p class="soft" id="hint">${answered(clip) ? "" : "听完一遍就能选。"}</p>
+    <div id="told"></div>
     <textarea id="note" placeholder="备注（可不填）：听不清、拿不准的地方" aria-label="备注"></textarea></section>
     <section class="row"><button id="back">上一段</button><button id="next" ${answered(clip) ? "" : "disabled"}>下一段</button><button id="help">看说明</button></section>`;
+  explain(clip);
   heard = answered(clip) ? length : 0;
   plays = 0;
   shownAt = Date.now();
@@ -415,6 +418,15 @@ function rate({ clip, practice }) {
   fetchAhead();
 }
 
+// What was right in a practice clip and why, once it is answered.
+function explain(clip) {
+  const [right, why] = pkg.told[clip] || [];
+  if (!right || !answered(clip)) return;
+  const question = part.questions[0], name = question.options.find(([value]) => value === right)[1];
+  by("told").innerHTML = `<p class="told"><b>${records[clip][question.id] === right ? "对，" : "应该选"}“${name}”。</b>${why}</p>`;
+  by("next").disabled = false;
+}
+
 function choose(clip, question, value) {
   const before = records[clip], whole = answered(clip);
   put(clip, {
@@ -422,7 +434,8 @@ function choose(clip, question, value) {
   });
   plays = 0;
   shownAt = Date.now();
-  if (!answered(clip) || (whole && part.questions.length > 1)) {
+  explain(clip);
+  if (!answered(clip) || pkg.told[clip] || (whole && part.questions.length > 1)) {
     const options = part.questions.find((q) => q.id === question.id).options;
     main.querySelectorAll(`[data-question=${question.id}] button`).forEach((b, i) => b.setAttribute("aria-pressed", options[i][0] === value));
     return;
